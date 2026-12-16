@@ -659,6 +659,61 @@ test("restart-unknown downtime remains hatched evidence across DST", async () =>
   } finally { await page.close(); }
 });
 
+test("BLOCKS Top 3 modes, bilingual labels and exact-quarter links fit required widths", async () => {
+  const page = await browser.newPage();
+  try {
+    for (const width of [320, 360, 390, 430, 768, 1280]) {
+      for (const language of ["en", "sl"]) {
+        await fixture(page, {width, dark: language === "sl"});
+        await page.evaluate(language => {
+          const panel = window.testPanel;
+          panel._tab = "blocks";
+          panel._language = language;
+          panel._periodBlock = "all";
+          const first = {start_utc: "2026-10-25T00:15:00.000Z",
+            end_utc: "2026-10-25T00:30:00+00:00", import_demand_kw: 5.00002,
+            contractual_target_kw: 3.5, excess_kw: 1.50002, quality: "reconstructed",
+            configuration_status: "known", contractual_status: "confirmed"};
+          const second = {...first, start_utc: "2026-10-25T01:15:00+00:00",
+            end_utc: "2026-10-25T01:30:00+00:00"};
+          panel._blocks = {period: {label: "October 2026"}, blocks: [1, 2, 3, 4, 5].map(block => ({
+            block, active: true, valid_count: 3, contractual_eligible_count: 2,
+            valid_measured_hours: .75, import_kwh: 3.75, export_kwh: 0,
+            maximum_import_demand_kw: 5.00002, average_import_demand_kw: 5,
+            targets_kw: [3.5], exceeded_count: 2, confirmed_exceedance_pct: 100,
+            maximum_excess_kw: 1.50002, incomplete_count: 1, missing_count: 2,
+            high_demand_quarters: [first, second, {...first, contractual_status: "unconfirmed"}],
+            largest_exceedances: [first, second],
+          }))};
+          const report = panel._blocks;
+          panel._loadTab = async () => {panel._blocks = report; panel._render();};
+          panel._render();
+        }, language);
+        const peaks = page.locator("si-grid-monitor-panel .top-peaks");
+        assert.match(await peaks.innerText(), language === "sl" ? /3 NAJVIŠJE KONICE/ : /TOP 3 PEAKS/);
+        assert.equal(await peaks.locator("[data-block-quarter]").count(), 15);
+        assert.match(await peaks.innerText(), /GMT\+2/);
+        assert.match(await peaks.innerText(), /GMT\+1/);
+        const sizes = await page.evaluate(() => {
+          const section = window.testPanel.shadowRoot.querySelector(".top-peaks");
+          return {page: document.documentElement.scrollWidth, viewport: innerWidth,
+            section: section.scrollWidth, client: section.clientWidth};
+        });
+        assert.ok(sizes.page <= sizes.viewport + 1, JSON.stringify({width, language, sizes}));
+        assert.ok(sizes.section <= sizes.client + 1, JSON.stringify({width, language, sizes}));
+        await peaks.locator("[data-top-peaks-mode]").selectOption("excess");
+        assert.equal(await peaks.locator("[data-block-quarter]").count(), 10);
+        await page.locator("si-grid-monitor-panel [data-period-block]").selectOption("2");
+        assert.equal(await peaks.locator("[data-block-quarter]").count(), 2);
+        await peaks.locator("[data-block-quarter]").nth(1).click();
+        assert.deepEqual(await page.evaluate(() => ({tab: window.testPanel._tab,
+          selected: window.testPanel._selectedTodayQuarterUtc})),
+        {tab: "today", selected: "2026-10-25T01:15:00+00:00"});
+      }
+    }
+  } finally { await page.close(); }
+});
+
 test("Source Health timeline opens the exact affected quarter", async () => {
   const page = await browser.newPage();
   try {

@@ -271,6 +271,56 @@ test("TODAY defaults to live, preserves history on refresh, and returns to Curre
   assert.equal(panel._historical, null);
 });
 
+test("archive navigation compares instants across UTC formats and the repeated DST hour", async () => {
+  const first = quarter("2026-10-25T00:15:00+00:00");
+  const second = quarter("2026-10-25T01:15:00+00:00");
+  const panel = panelForToday([first, second]);
+  panel._selectedDate = "2026-10-25";
+  panel._selectedTodayQuarterUtc = "2026-10-25T01:15:00.000Z";
+  const calls = [];
+  panel._call = async (type, options) => {
+    if (type === "day") return {...day([first, second]), date: "2026-10-25"};
+    calls.push(options.start_utc);
+    return {quarter: [first, second].find(row => row.start_utc === options.start_utc)};
+  };
+  await panel._loadTab();
+  assert.equal(panel._selectedTodayQuarterUtc, second.start_utc);
+  assert.equal(panel._historical.quarter.start_utc, second.start_utc);
+  await panel._selectTodayQuarter("2026-10-25T00:15:00.000Z");
+  assert.equal(panel._selectedTodayQuarterUtc, first.start_utc);
+  assert.equal(panel._historical.quarter.start_utc, first.start_utc);
+  assert.deepEqual(calls, [second.start_utc, first.start_utc]);
+});
+
+test("Top 3 shows all blocks, one block, eligibility and distinct sparse empty states", () => {
+  const panel = new SIGridMonitorPanel();
+  const row = {start_utc: START_A, end_utc: START_B, import_demand_kw: 5.00002,
+    contractual_target_kw: 3.5, excess_kw: 1.50002, quality: "reconstructed",
+    configuration_status: "known", contractual_status: "confirmed"};
+  panel._periodBlock = "all";
+  panel._blocks = {blocks: [1, 2, 3, 4, 5].map(block => ({block,
+    high_demand_quarters: [row, {...row, contractual_status: "provisional_estimate"}, row],
+    largest_exceedances: [row], maximum_import_demand_kw: 5.00002,
+    exceeded_count: 1, contractual_eligible_count: 2, incomplete_count: 1, missing_count: 2,
+  }))};
+  let html = panel._topPeaksView();
+  assert.equal((html.match(/data-block-quarter=/g) || []).length, 15);
+  assert.match(html, /Contract eligibility unknown \/ unconfirmed/);
+  assert.match(html, /1\.500 kW \/ 42\.86%/);
+  panel._periodBlock = "2";
+  assert.equal((panel._topPeaksView().match(/data-block-quarter=/g) || []).length, 3);
+  panel._topPeaksMode = "excess";
+  html = panel._topPeaksView();
+  assert.match(html, /Only 1 qualifying observations/);
+  panel._blocks.blocks[1].largest_exceedances = [];
+  assert.match(panel._topPeaksView(), /No confirmed exceedance/);
+  panel._blocks.blocks[1].contractual_eligible_count = 0;
+  assert.match(panel._topPeaksView(), /No eligible measurements/);
+  panel._language = "sl";
+  assert.match(panel._topPeaksView(), /Največje potrjene prekoračitve/);
+  assert.doesNotMatch(panel._topPeaksView(), /peaks\./);
+});
+
 test("dashboard formats kW and kWh to three decimals without converting unknown to zero", () => {
   const panel = new SIGridMonitorPanel();
   panel._historical = {quarter: {
