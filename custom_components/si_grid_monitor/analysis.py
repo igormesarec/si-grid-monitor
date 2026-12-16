@@ -490,6 +490,15 @@ def block_report(
             tariff_block=block,
             limit=10,
         )
+        _, largest_exceedances = archive.list_exceedances(
+            namespace,
+            bounds.start_utc,
+            completed_end,
+            tariff_block=block,
+            sort_by="excess_kw",
+            direction="desc",
+            limit=3,
+        )
         summary.update(
             {
                 "block": block,
@@ -497,6 +506,7 @@ def block_report(
                 "valid_measured_hours": summary["valid_count"] * 0.25,
                 "peak_timestamp": peaks[0]["start_utc"] if peaks else None,
                 "high_demand_quarters": [_row_dict(row) for row in peaks],
+                "largest_exceedances": [_row_dict(row) for row in largest_exceedances],
             }
         )
         blocks.append(summary)

@@ -4,6 +4,10 @@ All notable changes to SI Grid Monitor will be documented here.
 
 ## [Unreleased]
 
+- Added a bilingual Top 3 peaks summary below the BLOCKS comparison, with measured
+  demand and confirmed-excess modes, original targets, eligibility and period context.
+  Reuses archived rankings and exact-quarter navigation; no contract or schema changes.
+
 ### V1.0.6.1 live-acceptance hotfix draft
 
 - Reworked Source Health summaries into consistent responsive metric cards with

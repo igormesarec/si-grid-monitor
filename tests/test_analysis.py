@@ -451,6 +451,107 @@ def test_block_filter_and_namespace_isolation(archive: QuarterArchive) -> None:
     assert report["summary"]["import_kwh"] == pytest.approx(0.25)
 
 
+@pytest.mark.parametrize("block", range(1, 6))
+def test_block_top_three_rankings_preserve_eligibility_and_targets(
+    archive: QuarterArchive, block: int
+) -> None:
+    bounds = resolve_period(PeriodType.MONTH, date(2026, 1, 5))
+    start = bounds.start_utc
+    demands = (5.00001, 5.00002, 5.00002, 4.0)
+    targets = (4.5, 4.0, 2.0, 0.5)
+    for index, (demand, target) in enumerate(zip(demands, targets, strict=True)):
+        archive.upsert_quarter(record(
+            start + timedelta(minutes=15 * index), block=block,
+            import_kwh=demand / 4, target_kw=target,
+        ))
+    archive.upsert_quarter(record(
+        start + timedelta(hours=2), block=block, import_kwh=9 / 4,
+        target_kw=None, configuration_status="target_unknown",
+    ))
+    for index, overrides in enumerate((
+        {"simulation": True}, {"quality": "incomplete"}, {"quality": "unavailable"},
+    )):
+        archive.upsert_quarter(record(
+            start + timedelta(hours=3, minutes=15 * index), block=block,
+            import_kwh=100, **overrides,
+        ))
+    archive.upsert_quarter(record(
+        start + timedelta(hours=4), block=block, import_kwh=20,
+        contractual_status="provisional_estimate",
+    ))
+    archive.upsert_quarter(record(start, namespace="other-meter", block=block, import_kwh=200))
+    result = block_report(
+        archive, "meter-a", bounds, now_utc=bounds.end_utc,
+        classifier=lambda _: SimpleNamespace(block=block), selected_block=block,
+    )["blocks"][block - 1]
+    measured = result["high_demand_quarters"][:3]
+    assert [row["import_demand_kw"] for row in measured] == [80, 9, 5.00002]
+    assert measured[2]["start_utc"] == (start + timedelta(minutes=30)).isoformat()
+    exceeded = result["largest_exceedances"]
+    assert [row["import_demand_kw"] for row in exceeded] == [4.0, 5.00002, 5.00002]
+    assert [row["contractual_target_kw"] for row in exceeded] == [0.5, 2.0, 4.0]
+    assert [row["excess_kw"] for row in exceeded] == sorted(
+        [row["excess_kw"] for row in exceeded], reverse=True
+    )
+
+
+@pytest.mark.parametrize("kind", [PeriodType.MONTH, PeriodType.YEAR, PeriodType.CUSTOM])
+def test_block_peak_period_edges_and_completed_cutoff(
+    archive: QuarterArchive, kind: PeriodType
+) -> None:
+    bounds = resolve_period(
+        kind, date(2026, 10, 25), custom_start=date(2026, 10, 25),
+        custom_end=date(2026, 10, 25),
+    )
+    for start in (bounds.start_utc - timedelta(minutes=15), bounds.start_utc,
+                  bounds.end_utc - timedelta(minutes=15), bounds.end_utc):
+        archive.upsert_quarter(record(start, import_kwh=2))
+    result = block_report(
+        archive, "meter-a", bounds, now_utc=bounds.end_utc,
+        classifier=lambda _: SimpleNamespace(block=1),
+    )["blocks"][0]
+    expected = {(bounds.end_utc - timedelta(minutes=15)).isoformat(), bounds.start_utc.isoformat()}
+    for key in ("high_demand_quarters", "largest_exceedances"):
+        assert {row["start_utc"] for row in result[key]} == expected
+    partial = block_report(
+        archive, "meter-a", bounds, now_utc=bounds.start_utc + timedelta(minutes=20),
+        classifier=lambda _: SimpleNamespace(block=1),
+    )["blocks"][0]
+    assert [row["start_utc"] for row in partial["largest_exceedances"]] == [
+        bounds.start_utc.isoformat()
+    ]
+
+
+def test_block_empty_sparse_zero_excess_and_dst_identity(archive: QuarterArchive) -> None:
+    bounds = resolve_period(PeriodType.DAY, date(2026, 10, 25))
+    first = datetime(2026, 10, 25, 0, 15, tzinfo=UTC)
+    second = first + timedelta(hours=1)
+    archive.upsert_quarter(record(first, block=2, import_kwh=0.25))
+    archive.upsert_quarter(record(second, block=2, import_kwh=0.25))
+    archive.upsert_quarter(record(
+        first, block=3, namespace="unconfirmed", import_kwh=2,
+        target_kw=None, configuration_status="target_unknown",
+    ))
+    report = block_report(
+        archive, "meter-a", bounds, now_utc=bounds.end_utc,
+        classifier=lambda _: SimpleNamespace(block=2),
+    )
+    assert report["blocks"][0]["high_demand_quarters"] == []
+    sparse = report["blocks"][1]
+    assert [r["start_utc"] for r in sparse["high_demand_quarters"]] == [
+        second.isoformat(), first.isoformat()
+    ]
+    assert sparse["contractual_eligible_count"] == 2
+    assert sparse["largest_exceedances"] == []
+    unknown = block_report(
+        archive, "unconfirmed", bounds, now_utc=bounds.end_utc,
+        classifier=lambda _: SimpleNamespace(block=3),
+    )["blocks"][2]
+    assert len(unknown["high_demand_quarters"]) == 1
+    assert unknown["contractual_eligible_count"] == 0
+    assert unknown["largest_exceedances"] == []
+
+
 def test_five_block_totals_reconcile_and_preserve_historical_targets(
     archive: QuarterArchive,
 ) -> None:

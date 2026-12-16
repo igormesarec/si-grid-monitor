@@ -362,8 +362,12 @@ export class SIGridMonitorPanel extends HTMLElement {
         const day = await this._call("day", {date: this._selectedDate}, entryId);
         if (!this._gate.accepts(token)) return;
         this._day = day;
-        const starts = new Set((day.quarters || []).map(item => item.start_utc));
-        if (!this._selectedTodayQuarterUtc || !starts.has(this._selectedTodayQuarterUtc)) {
+        const requestedQuarter = (day.quarters || []).find(
+          item => new Date(item.start_utc).getTime() === new Date(this._selectedTodayQuarterUtc).getTime(),
+        );
+        if (requestedQuarter) {
+          this._selectedTodayQuarterUtc = requestedQuarter.start_utc;
+        } else {
           this._selectedTodayQuarterUtc = defaultTodayQuarter(
             day.quarters || [], this._selectedDate, localDate(),
           );
@@ -698,8 +702,9 @@ export class SIGridMonitorPanel extends HTMLElement {
 
   async _selectTodayQuarter(startUtc, focus = false) {
     const quarters = this._day?.quarters || [];
-    const selected = quarters.find(item => item.start_utc === startUtc);
+    const selected = quarters.find(item => new Date(item.start_utc).getTime() === new Date(startUtc).getTime());
     if (!selected) return;
+    startUtc = selected.start_utc;
     this._selectedTodayQuarterUtc = startUtc;
     const action = todayQuarterAction(selected);
     this._todaySelectionMessage = action === "upcoming"
@@ -1203,6 +1208,37 @@ export class SIGridMonitorPanel extends HTMLElement {
     return `${reconciliation}<div class="block-charts">${chart(this._t("blocks.imported_energy"), model.energyScale, row => row.import_kwh, null, "kWh", "energy")}<div class="chart-legend"><span><i class="swatch import"></i>${esc(this._t("blocks.imported_energy_legend"))}</span>${blockIdentity}<span>${esc(this._t("blocks.grid_energy"))}</span></div>${chart(this._t("blocks.maximum_average"), model.demandScale, row => row.maximum_import_demand_kw, row => row.average_import_demand_kw, "kW", "demand")}<div class="chart-legend"><span><i class="swatch import"></i>${esc(this._t("blocks.maximum_legend"))}</span><span><i class="swatch smooth"></i>${esc(this._t("blocks.average_legend"))}</span>${targetsVisible ? `<span><i class="swatch contract"></i>${esc(this._t("blocks.historical_target_legend"))}</span>` : ""}${blockIdentity}<span>${esc(this._t("blocks.grid_power"))}</span></div>${chart(this._t("blocks.confirmed_exceeded"), model.exceedanceScale, row => row.exceeded_count, null, this._t("common.quarters"), "exceedance")}</div>`;
   }
 
+  _topPeaksView() {
+    const mode = this._topPeaksMode || "demand";
+    const t = (key, values) => this._t(`peaks.${key}`, values);
+    const headers = ["block", "rank", "interval", "demand", "target", "excess", "quality"];
+    const blocks = this._blocks.blocks.filter(block => this._periodBlock === "all" || block.block === Number(this._periodBlock));
+    const sections = blocks.map(block => {
+      // Ranking is provided at full precision by the existing archive queries.
+      const rows = (mode === "excess" ? block.largest_exceedances : block.high_demand_quarters) || [];
+      const body = rows.slice(0, 3).map((row, index) => {
+        // Measured validity is guaranteed by highest_demand_quarters; contractual
+        // eligibility additionally requires the same confirmed fields as list_exceedances.
+        const confirmed = row.configuration_status === "known" && row.contractual_status === "confirmed" && row.contractual_target_kw != null;
+        const excess = confirmed ? row.excess_kw : null;
+        const percentage = excess != null && row.contractual_target_kw > 0 ? 100 * excess / row.contractual_target_kw : null;
+        const values = [
+          `B${block.block}`, `#${index + 1}`,
+          `${localQuarterLabel(row.start_utc)} – ${localTime(row.end_utc)}`,
+          `${fmt(row.import_demand_kw)} kW`,
+          confirmed ? `${fmt(row.contractual_target_kw)} kW` : t("na"),
+          excess == null ? t("na") : `${fmt(excess)} kW / ${percentage == null ? t("na") : `${fmtPct(percentage)}%`}`,
+          `${t(row.quality)} · ${confirmed ? t("confirmed") : t("unknown")}`,
+        ];
+        return `<tr data-block-quarter="${esc(row.start_utc)}" tabindex="0" role="button" aria-label="${esc(t("inspect", {block: `B${block.block}`, rank: index + 1, interval: values[2]}))}">${values.map((value, i) => `<td data-label="${esc(t(headers[i]))}">${esc(value)}</td>`).join("")}</tr>`;
+      }).join("");
+      const empty = mode === "excess" && block.contractual_eligible_count > 0 ? t("no_exceedance") : t("no_eligible");
+      const context = `<div class="grid">${this._metric(t("maximum"), fmt(block.maximum_import_demand_kw), "kW")}${this._metric(t("count"), block.exceeded_count)}${this._metric(t("eligible"), block.contractual_eligible_count)}${this._metric(t("missing"), `${block.incomplete_count} / ${block.missing_count}`)}</div>`;
+      return `<article class="top-peaks-block"><h4>B${block.block}</h4>${context}${body ? `<table class="top-peaks-table"><thead><tr>${headers.map(key => `<th>${esc(t(key))}</th>`).join("")}</tr></thead><tbody>${body}</tbody></table>` : `<p class="empty">${esc(empty)}</p>`}${rows.length > 0 && rows.length < 3 ? `<p class="chart-key">${esc(t("limited", {count: rows.length}))}</p>` : ""}</article>`;
+    }).join("");
+    return `<section class="top-peaks"><h3>${esc(t("title"))}</h3><label>${esc(t("mode"))} <select data-top-peaks-mode><option value="demand" ${mode === "demand" ? "selected" : ""}>${esc(t("measured"))}</option><option value="excess" ${mode === "excess" ? "selected" : ""}>${esc(t("exceedances"))}</option></select></label>${sections}<p class="safety">${esc(t("context"))}</p></section>`;
+  }
+
   _blocksView() {
     if (this._periodError) return `<section class="card error"><h2>${esc(this._t("error.blocks_unavailable"))}</h2><p>${esc(this._periodError)}</p><button data-retry-period>${esc(this._t("common.retry"))}</button></section>`;
     if (!this._blocks || this._periodLoading) return `<section class="card">${this._periodControls()}<p>${esc(this._t("error.blocks_loading"))}</p></section>`;
@@ -1210,7 +1246,7 @@ export class SIGridMonitorPanel extends HTMLElement {
     const selectedNumber = this._periodBlock === "all" ? null : Number(this._periodBlock);
     const selected = data.blocks.find(row => row.block === selectedNumber);
     const details = selected ? `<section class="block-detail"><h3>B${selected.block} details</h3><div class="grid">${this._metric("Peak timestamp", selected.peak_timestamp || "Unavailable")}${this._metric("Maximum demand", fmt(selected.maximum_import_demand_kw), "kW")}${this._metric("Average demand", fmt(selected.average_import_demand_kw), "kW")}${this._metric("Valid measured time", fmt(selected.valid_measured_hours), "hours")}${this._metric("Confirmed exceedances", selected.exceeded_count)}${this._metric("Largest excess", fmt(selected.maximum_excess_kw), "kW")}</div><h4>Highest-demand quarters</h4>${selected.high_demand_quarters.length ? `<table><thead><tr><th>Start</th><th>Demand</th><th>Original target</th><th>Quality</th></tr></thead><tbody>${selected.high_demand_quarters.map(row => `<tr data-block-quarter="${esc(row.start_utc)}" tabindex="0"><td>${esc(localQuarterLabel(row.start_utc))}</td><td>${fmt(row.import_demand_kw)} kW</td><td>${fmt(row.contractual_target_kw)} kW</td><td>${esc(row.quality)}</td></tr>`).join("")}</tbody></table>` : `<p class="empty">No valid measured quarters for B${selected.block}.</p>`}<button data-open-exceedances>View B${selected.block} exceedances</button></section>` : `<p class="notice">Select B1–B5 to inspect its original targets and highest-demand quarters.</p>`;
-    return `<section class="card">${this._periodControls()}<p class="eyebrow">TARIFF BLOCK ANALYSIS</p><h2>${esc(data.period.label)}</h2>${this._blockCharts(data.blocks)}<table class="blocks-table"><thead><tr><th>Block</th><th>Active</th><th>Valid hours</th><th>Valid / eligible</th><th>Incomplete / missing</th><th>Import / export</th><th>Max / avg demand</th><th>Historical targets</th><th>Exceeded / rate</th><th>Largest excess</th></tr></thead><tbody>${data.blocks.map(row => `<tr data-block="${row.block}" tabindex="0" class="${selectedNumber === row.block ? "selected-row" : ""}"><td><span class="chip b${row.block}">B${row.block}</span></td><td>${row.active ? "Yes" : "Not active"}</td><td>${fmt(row.valid_measured_hours)}</td><td>${row.valid_count} / ${row.contractual_eligible_count}</td><td>${row.incomplete_count} / ${row.missing_count}</td><td>${fmt(row.import_kwh)} / ${fmt(row.export_kwh)} kWh</td><td>${fmt(row.maximum_import_demand_kw)} / ${fmt(row.average_import_demand_kw)} kW</td><td>${row.targets_kw.length ? row.targets_kw.map(target => fmt(target)).join("–") + " kW" : "Unknown"}</td><td>${row.exceeded_count} / ${fmtPct(row.confirmed_exceedance_pct)}%</td><td>${fmt(row.maximum_excess_kw)} kW</td></tr>`).join("")}</tbody></table><p class="chart-key">All five blocks remain visible. Values use each archived quarter's original target and provenance; provisional and simulation results never enter confirmed exceedances.</p>${details}</section>`;
+    return `<section class="card">${this._periodControls()}<p class="eyebrow">TARIFF BLOCK ANALYSIS</p><h2>${esc(data.period.label)}</h2>${this._blockCharts(data.blocks)}<table class="blocks-table"><thead><tr><th>Block</th><th>Active</th><th>Valid hours</th><th>Valid / eligible</th><th>Incomplete / missing</th><th>Import / export</th><th>Max / avg demand</th><th>Historical targets</th><th>Exceeded / rate</th><th>Largest excess</th></tr></thead><tbody>${data.blocks.map(row => `<tr data-block="${row.block}" tabindex="0" class="${selectedNumber === row.block ? "selected-row" : ""}"><td><span class="chip b${row.block}">B${row.block}</span></td><td>${row.active ? "Yes" : "Not active"}</td><td>${fmt(row.valid_measured_hours)}</td><td>${row.valid_count} / ${row.contractual_eligible_count}</td><td>${row.incomplete_count} / ${row.missing_count}</td><td>${fmt(row.import_kwh)} / ${fmt(row.export_kwh)} kWh</td><td>${fmt(row.maximum_import_demand_kw)} / ${fmt(row.average_import_demand_kw)} kW</td><td>${row.targets_kw.length ? row.targets_kw.map(target => fmt(target)).join("–") + " kW" : "Unknown"}</td><td>${row.exceeded_count} / ${fmtPct(row.confirmed_exceedance_pct)}%</td><td>${fmt(row.maximum_excess_kw)} kW</td></tr>`).join("")}</tbody></table>${this._topPeaksView()}<p class="chart-key">All five blocks remain visible. Values use each archived quarter's original target and provenance; provisional and simulation results never enter confirmed exceedances.</p>${details}</section>`;
   }
 
   _exceedancesView() {
@@ -1662,6 +1698,10 @@ export class SIGridMonitorPanel extends HTMLElement {
       this._render();
       this._loadTab();
     });
+    root.querySelector("[data-top-peaks-mode]")?.addEventListener("change", event => {
+      this._topPeaksMode = event.target.value;
+      this._render();
+    });
     root.querySelector("[data-period-block]")?.addEventListener("change", event => {
       this._resetAnalysisScroll();
       this._periodBlock = event.target.value;
@@ -1979,7 +2019,7 @@ export class SIGridMonitorPanel extends HTMLElement {
       ? `<div class="notice meter-notice" role="status" aria-live="polite">${esc(this._meterNotice)}</div>` : "";
     const languageButtonStyle = language => `min-width:44px;min-height:40px;padding:6px 10px;font-weight:700;${this._language === language ? "color:var(--primary-color,#03a9f4);border-color:var(--primary-color,#03a9f4);background:#0284c715" : ""}`;
     const languageSwitcher = `<div class="language-switcher" role="group" aria-label="${esc(this._t("language.switcher"))}" style="display:inline-flex;gap:4px;padding:3px;border:1px solid var(--line);border-radius:10px"><button type="button" style="${languageButtonStyle("en")}" data-dashboard-language="en" aria-pressed="${this._language === "en"}" title="${esc(this._t("language.english"))}">EN</button><button type="button" style="${languageButtonStyle("sl")}" data-dashboard-language="sl" aria-pressed="${this._language === "sl"}" title="${esc(this._t("language.slovenian"))}">SL</button></div>`;
-    this.shadowRoot.innerHTML = `<style>${this._styles()}</style><style>${this._legendStyles()}</style><style>${this._mobileHistoryStyles()}</style><style>${this._contractStyles()}</style><style>${this._sourceHealthStyles()}</style><main><header><div class="brand"><span>SI</span><div><h1>SI Grid Monitor</h1><p>Import-only contractual demand intelligence</p></div></div>${languageSwitcher}</header><nav>${tabs.map(id => `<button data-tab="${id}" class="${this._tab === id ? "active" : ""}">${esc(this._t(`nav.${id}`))}</button>`).join("")}</nav><section class="meter meter-toolbar" aria-label="${esc(this._t("meter.active"))}"><div class="meter-identity"><small>${esc(this._t("meter.active"))}</small><strong data-active-meter-name>${esc(activeMeterName)}</strong></div>${meterSelector}</section>${meterNotice}${this._error ? `<div class="error">${esc(this._t("error.connection", {message: this._error}))}</div>` : ""}${content}</main>`;
+    this.shadowRoot.innerHTML = `<style>${this._styles()}</style><style>${this._legendStyles()}</style><style>${this._mobileHistoryStyles()}</style><style>${this._contractStyles()}</style><style>${this._sourceHealthStyles()}</style><style>${this._topPeaksStyles()}</style><main><header><div class="brand"><span>SI</span><div><h1>SI Grid Monitor</h1><p>Import-only contractual demand intelligence</p></div></div>${languageSwitcher}</header><nav>${tabs.map(id => `<button data-tab="${id}" class="${this._tab === id ? "active" : ""}">${esc(this._t(`nav.${id}`))}</button>`).join("")}</nav><section class="meter meter-toolbar" aria-label="${esc(this._t("meter.active"))}"><div class="meter-identity"><small>${esc(this._t("meter.active"))}</small><strong data-active-meter-name>${esc(activeMeterName)}</strong></div>${meterSelector}</section>${meterNotice}${this._error ? `<div class="error">${esc(this._t("error.connection", {message: this._error}))}</div>` : ""}${content}</main>`;
     const contractHealth = this._live?.contract_health;
     if (this._tab === "overview" && contractHealth?.level && contractHealth.level !== "ok") {
       this.shadowRoot.querySelector(".meter-toolbar")?.insertAdjacentHTML(
@@ -2052,6 +2092,10 @@ export class SIGridMonitorPanel extends HTMLElement {
 
   _legendStyles() {
     return `.legend-line{width:28px;height:6px;min-width:28px;background:none}.legend-line line{fill:none;stroke-width:3}.legend-line .import,.legend-line .energy-actual{stroke:${CHART_SERIES.import.color}}.legend-line .export{stroke:${CHART_SERIES.export.color}}.legend-line .smooth{stroke:${CHART_SERIES.smooth.color}}.legend-line .future{stroke:${CHART_SERIES.future.color};stroke-dasharray:${CHART_SERIES.future.dash}}.legend-line .energy-projection{stroke:${CHART_SERIES.energyProjection.color};stroke-dasharray:${CHART_SERIES.energyProjection.dash}}.legend-line .contract{stroke:${CHART_SERIES.contract.color};stroke-dasharray:${CHART_SERIES.contract.dash}}.legend-line .contract-safety{stroke:${CHART_SERIES.contractSafety.color};stroke-dasharray:${CHART_SERIES.contractSafety.dash}}.legend-line .simulation{stroke:${CHART_SERIES.simulation.color};stroke-dasharray:${CHART_SERIES.simulation.dash}}.legend-line .operational{stroke:${CHART_SERIES.operational.color};stroke-dasharray:${CHART_SERIES.operational.dash}}.quarter-hit-area{fill:transparent;pointer-events:all}.period-hit-area{fill:transparent;pointer-events:all}.quarter-selection{pointer-events:none}.period-controls{display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin-bottom:14px}.period-controls label{display:flex;flex-direction:column;font-size:.75rem;color:var(--secondary-text-color)}.chart-modes{flex-wrap:wrap;margin:12px 0}.chart-modes .active{border-color:var(--primary-color,#03a9f4);color:var(--primary-color,#03a9f4)}.average-bar{fill:${CHART_SERIES.smooth.color}}.coverage-bar{fill:#0891b2}.exceedance-bar{fill:#8b5cf6}.period-bin{cursor:pointer}.period-bin:focus{outline:none}.period-bin:focus .period-hit-area{stroke:var(--primary-color,#03a9f4);stroke-width:2}.period-bin.missing .period-hit-area,.period-bin.unavailable .period-hit-area{fill:#f59e0b18;stroke:#f59e0b;stroke-dasharray:3 3}.swatch.coverage{border-color:#0891b2}.swatch.exceedance{border-color:#8b5cf6}.swatch.missing{height:10px;border:1px dashed #f59e0b;background:#f59e0b18}.block-swatch{display:inline-block;width:12px;height:10px;border-radius:2px;margin-inline:2px}.block-target{stroke:${CHART_SERIES.contract.color};stroke-width:2;stroke-dasharray:${CHART_SERIES.contract.dash}}${this._historyStyles()}`;
+  }
+
+  _topPeaksStyles() {
+    return `.top-peaks{margin-top:20px;min-width:0}.top-peaks label{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.top-peaks select{max-width:100%;min-width:0}.top-peaks-block{margin:16px 0;border-top:1px solid var(--line);padding-top:8px;min-width:0}.top-peaks-table{max-width:100%}.top-peaks-table tr[data-block-quarter]{cursor:pointer}.top-peaks-table tr:focus{outline:2px solid var(--primary-color,#03a9f4);outline-offset:-2px}.top-peaks .metric{min-width:0}.top-peaks .metric span,.top-peaks p{overflow-wrap:anywhere}@media(max-width:700px){.top-peaks-table,.top-peaks-table tbody{display:block;width:100%}.top-peaks-table thead{display:none}.top-peaks-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));border:1px solid var(--line);border-radius:8px;margin:10px 0;padding:8px}.top-peaks-table td{display:block;white-space:normal;overflow-wrap:anywhere;min-width:0;border:0;padding:6px}.top-peaks-table td::before{content:attr(data-label);display:block;font-size:.78rem;color:var(--secondary-text-color)}.top-peaks-table td:nth-child(3),.top-peaks-table td:last-child{grid-column:1/-1}}`;
   }
 
   _mobileHistoryStyles() {
